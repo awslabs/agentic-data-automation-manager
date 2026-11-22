@@ -60,7 +60,8 @@ mapping = {
     'GATEWAY_SCOPE': flat['GatewayScope'],
     'HTTP_API_URL': flat['HttpApiUrl'],
     'EVENTS_API_ENDPOINT': flat['EventsApiEndpoint'],
-    'RUNTIME_ARN': flat.get('RuntimeArn', ''),
+    # Whether the agent runtime is deployed; its ARN, which names the account, is not the page's to ship.
+    'CHAT_ENABLED': 'true' if flat.get('RuntimeArn') else 'false',
 }
 
 # Read template, replace placeholders, write aws-exports.ts

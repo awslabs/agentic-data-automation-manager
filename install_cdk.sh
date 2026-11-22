@@ -71,8 +71,10 @@ if [ ! -f .venv/bin/activate ]; then
   uv venv
 fi
 source .venv/bin/activate
-# Every run: a fresh clone has none of these, and a pulled change may add one.
-uv pip install --quiet -r backend/requirements.txt -r frontend/requirements.txt || {
+# Every run: a fresh clone has none of these, and a pulled change may add one. Exactly the versions in
+# cdk-requirements.lock, each checked by hash: a new release of anything the deploy runs comes in only when
+# the lock is regenerated from backend/ and frontend/requirements.txt (its first lines say how).
+uv pip install --quiet --require-hashes -r cdk-requirements.lock || {
   echo "ERROR: could not install the CDK app's requirements into .venv."; exit 1; }
 
 DEPLOY_ENV="${DEPLOY_ENV:-./deploy.env}"

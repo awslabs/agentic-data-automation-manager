@@ -17,6 +17,7 @@ from shared.provider_client import (
     ENGINE_PROVIDER_SSM,
     SCHEMA_PROVIDER_SSM,
     ProviderError,
+    ProviderRefused,
     call_provider,
 )
 from shared.statement_limits import LimitError, page
@@ -40,18 +41,18 @@ def _resolve(user_id: str, data_source: str) -> dict:
     return call_provider(CONNECTION_REGISTRY_SSM, "resolve_connection", {"user_id": user_id, "database": data_source})
 
 
-def _limits_line(connection: dict) -> str:
+def _limits(connection: dict) -> str:
     """What the agent should know before writing a statement for this data source."""
     if not all(f in connection for f in _LIMITS):
-        return "-- Statements are refused until an administrator sets this data source's limits\n"
-    return (f"-- Each statement is cancelled after {connection['statementTimeoutSeconds']} seconds "
-            f"and returns at most {connection['rowCap']} rows\n")
+        return "Statements are refused until an administrator sets this data source's limits."
+    return (f"Each statement is cancelled after {connection['statementTimeoutSeconds']} seconds "
+            f"and returns at most {connection['rowCap']} rows.")
 
 
 def _invoke_provider(provider_ssm_key: str, operation: str, args: dict) -> dict:
     try:
         return call_provider(provider_ssm_key, operation, args)
-    except ProviderError as e:
+    except ProviderRefused as e:
         return gateway_event.error(str(e))
 
 
@@ -69,11 +70,13 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     # that ties a statement to the person who caused it.
     logger.info("Tool: %s, user: %s", tool_name, user_id)
 
-    # What the agent can act on comes back as a tool error. Anything else is a fault in
-    # our wiring, raised for the gateway to fail the call and the log to show.
+    # What the agent can act on comes back as a tool error: a provider's own refusal, written for
+    # the caller. Anything else, a provider that failed outright included (its text names roles,
+    # accounts and resources), is a fault in our wiring, raised for the gateway to fail the call
+    # and the log to show.
     try:
         return _dispatch(tool_name, event, user_id)
-    except (ProviderError, LimitError) as e:
+    except (ProviderRefused, LimitError) as e:
         logger.warning("Tool %s refused: %s", tool_name, e)
         return gateway_event.error(str(e))
 
@@ -92,7 +95,7 @@ def _handle_execute_statement(data_source: str, statement: str, user_id: str,
 
     try:
         connection = _resolve(user_id, data_source)
-    except ProviderError as e:
+    except ProviderRefused as e:
         return gateway_event.error(str(e))
     if "unavailable" in connection:
         return gateway_event.error(connection["unavailable"])
@@ -170,8 +173,12 @@ def _visible_objects(user_id: str, connections: list[dict]) -> tuple[list[dict],
             if engine not in _statement_best_practices:
                 _statement_best_practices[engine] = call_provider(ssm_key, "get_statement_best_practices", args)
             return connection, names
-        except ProviderError as e:
+        except ProviderRefused as e:
             return connection, str(e)
+        except ProviderError:
+            # Its provider failed outright: what it said is for the log, not the agent.
+            logger.exception("Visibility from connection %s failed", connection.get("connectionId"))
+            return connection, "it could not be asked; the tools' log has the reason"
 
     visible, unavailable, routes = [], [], {}
     if not connections:
@@ -199,6 +206,9 @@ def _in_callers_terms(objects: list[dict], routes: dict[str, dict], connections_
     name it is registered under (the registry supplies it), which is what
     execute_statement accepts; when two of their connections share a name the
     connection id is used instead, because a name that matches two is refused.
+
+    What ADAM says is in fields of its own; the definition is the database's text alone,
+    so nothing written into a table's comments can pass for ADAM's directions.
     """
     named = []
     for found in objects:
@@ -212,9 +222,7 @@ def _in_callers_terms(objects: list[dict], routes: dict[str, dict], connections_
         named.append({
             **found,
             "data_source": name,
-            "definition": (f"-- Data source: {name} ({found['engine']})\n"
-                           f"-- Pass data_source={name} to execute_statement\n"
-                           f"{_limits_line(connection)}{found['definition']}"),
+            "limits": _limits(connection),
         })
     return named
 
@@ -229,13 +237,17 @@ def _handle_search_schema(query: str, data_source: str, user_id: str, limit: int
     """
     if not query.strip():
         return gateway_event.error("No search query provided.")
+    # Checked here, as max_rows is: below 1, or not a whole number, the index refused it and the tool answered with
+    # an internal error (Security Agent's penetration test, 2026-11-21).
+    if type(limit) is not int or limit < 1:
+        return gateway_event.error("limit must be a whole number, at least 1.")
 
     logger.info("search_schema user=%s", user_id)
     try:
         all_connections = _connections(user_id)
         searched = [_resolve(user_id, data_source)] if data_source else all_connections
         visible, unavailable, routes = _visible_objects(user_id, searched)
-    except ProviderError as e:
+    except ProviderRefused as e:
         return gateway_event.error(str(e))
     by_name: dict[str, int] = {}
     for connection in all_connections:
@@ -248,7 +260,7 @@ def _handle_search_schema(query: str, data_source: str, user_id: str, limit: int
             "visible": visible,
             "limit": limit,
         })
-    except ProviderError as e:
+    except ProviderRefused as e:
         return gateway_event.error(str(e))
 
     found = _in_callers_terms(found, routes, by_name)

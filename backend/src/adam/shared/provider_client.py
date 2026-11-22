@@ -12,6 +12,7 @@ import json
 from typing import Any
 
 import boto3
+from botocore.config import Config
 
 from .environment import require_env
 
@@ -58,7 +59,9 @@ def call_function(name: str, operation: str, args: dict) -> Any:
     (ProviderRefused when the provider answered with an error of its own)."""
     global _lambda_client
     if _lambda_client is None:
-        _lambda_client = boto3.client("lambda")
+        # Sent once, and waited for as long as a function may run (15 minutes): with boto3's defaults a statement
+        # still running at 60 seconds, or an answer lost on the way, was run again, up to five times (Continuum).
+        _lambda_client = boto3.client("lambda", config=Config(read_timeout=905, retries={"total_max_attempts": 1}))
     resp = _lambda_client.invoke(
         FunctionName=name,
         InvocationType="RequestResponse",

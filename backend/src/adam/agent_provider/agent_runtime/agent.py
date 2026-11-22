@@ -21,6 +21,7 @@ import boto3
 from bedrock_agentcore import BedrockAgentCoreApp
 from bedrock_agentcore.runtime.context import BedrockAgentCoreContext
 from botocore.config import Config as BotocoreConfig
+from botocore.exceptions import ClientError
 from strands import Agent
 from strands.models.bedrock import BedrockModel
 from strands.tools.mcp.mcp_client import MCPClient
@@ -133,19 +134,80 @@ def _write_session_message(
     A failed write raises: the browser sees only what is written here, so the turn
     then tries to store an error in its place.
     """
+    try:
+        _get_ddb().transact_write_items(TransactItems=[
+            _conversation_exists(user_id, session_id),
+            {"Put": {"TableName": SESSIONS_TABLE, "Item": _message_item(user_id, session_id, turn_id, seq,
+                                                                         message_type, content)}},
+        ])
+    except ClientError as e:
+        if _failed_checks(e)[:1] == [0]:
+            raise ConversationGone(session_id) from None
+        raise
+
+
+def _message_item(user_id: str, session_id: str, turn_id: str, seq: int, message_type: str, content: str) -> dict:
     if not SESSIONS_TABLE:
         raise RuntimeError("SESSIONS_TABLE is not set; the caller would never see this turn.")
-    _get_ddb().put_item(
-        TableName=SESSIONS_TABLE,
-        Item={
-            "user_id": {"S": user_id},
-            "sort_key": {"S": f"msg#{session_id}#{turn_id}#{seq:06d}"},
-            "session_id": {"S": session_id},
-            "message_type": {"S": message_type},
-            "content": {"S": content},
-            "timestamp": {"S": datetime.now(UTC).isoformat()},
-        },
-    )
+    return {
+        "user_id": {"S": user_id},
+        "sort_key": {"S": f"msg#{session_id}#{turn_id}#{seq:06d}"},
+        "session_id": {"S": session_id},
+        "message_type": {"S": message_type},
+        "content": {"S": content},
+        "timestamp": {"S": datetime.now(UTC).isoformat()},
+    }
+
+
+def _conversation_exists(user_id: str, session_id: str) -> dict:
+    """Only into a conversation that still exists: one deleted while its turn runs (its header goes first,
+    conversations._delete) keeps nothing the turn writes after."""
+    return {"ConditionCheck": {"TableName": SESSIONS_TABLE, "ConditionExpression": "attribute_exists(sort_key)",
+                               "Key": {"user_id": {"S": user_id}, "sort_key": {"S": f"conv#{session_id}"}}}}
+
+
+def _failed_checks(error: ClientError) -> list[int]:
+    """The positions, in a cancelled transaction, of the items whose condition failed."""
+    if error.response["Error"]["Code"] != "TransactionCanceledException":
+        return []
+    return [i for i, reason in enumerate(error.response.get("CancellationReasons") or [])
+            if reason.get("Code") == "ConditionalCheckFailed"]
+
+
+def _claim_turn(user_id: str, session_id: str, turn_id: str, prompt: str, model_id: str) -> None:
+    """Write the turn's first status, only for a turn the chat route recorded and that has not started.
+
+    The runtime takes any caller's token, so it can be invoked without the chat route, whose model check, prompt
+    record and throttling would then not apply. The chat route records each turn's prompt and model as its seq 0
+    (conversations.record_prompt, in the same JSON); a turn runs only that prompt with that model, and once."""
+    recorded = {"TableName": SESSIONS_TABLE,
+                "Key": {"user_id": {"S": user_id}, "sort_key": {"S": f"msg#{session_id}#{turn_id}#{0:06d}"}},
+                "ConditionExpression": "content = :prompt AND model_id = :model",
+                "ExpressionAttributeValues": {":prompt": {"S": json.dumps({"content": prompt})},
+                                              ":model": {"S": model_id}}}
+    status = _message_item(user_id, session_id, turn_id, 1, "status",
+                           json.dumps({"content": "Connecting to your data sources..."}))
+    try:
+        _get_ddb().transact_write_items(TransactItems=[
+            _conversation_exists(user_id, session_id),
+            {"ConditionCheck": recorded},
+            {"Put": {"TableName": SESSIONS_TABLE, "Item": status,
+                     "ConditionExpression": "attribute_not_exists(sort_key)"}},
+        ])
+    except ClientError as e:
+        failed = _failed_checks(e)
+        if not failed:
+            raise
+        raise InvalidInvocation([
+            "The conversation does not exist: the chat route starts each turn in one.",
+            "The chat route recorded no such prompt with this model for this turn.",
+            "This turn has already started.",
+        ][failed[0]]) from None
+
+
+class ConversationGone(Exception):
+    """The conversation has no header: deleted while its turn ran, or never started by the chat route, which
+    writes it with the turn's prompt. Nothing of the turn is written."""
 
 
 class StreamingCallbackHandler:
@@ -297,7 +359,8 @@ def invoke(payload: dict):
         # What was said before is read from this conversation's stored events, never taken
         # from a request: a caller could otherwise put words in the assistant's mouth.
         raise InvalidInvocation("History is not accepted in a request; the conversation's own is used.")
-    if not _CONVERSATION_ID.match(conversation_id) or payload.get("session_id") != conversation_id:
+    # fullmatch: match() lets "$" end before a trailing newline.
+    if not _CONVERSATION_ID.fullmatch(conversation_id) or payload.get("session_id") != conversation_id:
         raise InvalidInvocation("The request names no conversation, or a session that is not it.")
 
     # Who is calling comes from the token and from nowhere else. This identity is
@@ -313,7 +376,7 @@ def invoke(payload: dict):
         logger.warning("Rejected a request whose body user_id differs from its token subject")
         raise InvalidInvocation("The user_id in the request does not match the caller's token.")
 
-    if not _TURN_ID.match(turn_id):
+    if not _TURN_ID.fullmatch(turn_id):
         raise InvalidInvocation("The request carries no turn id from the chat route.")
 
     if not model_id:
@@ -321,9 +384,7 @@ def invoke(payload: dict):
 
     # Stored before the answer, so a runtime that cannot store the turn's events says so
     # here, and the chat route tells the caller, instead of starting a turn no one sees.
-    # Seq 0 is the prompt, written by the chat route.
-    _write_session_message(user_id, conversation_id, turn_id, 1, "status",
-                           json.dumps({"content": "Connecting to your data sources..."}))
+    _claim_turn(user_id, conversation_id, turn_id, user_prompt, model_id)
 
     # The session stays busy, and so alive, until the turn has ended.
     task_id = app.add_async_task("chat_turn", {"conversation_id": conversation_id})
@@ -411,6 +472,9 @@ def run_turn(user_id: str, authorization: str, conversation_id: str, turn_id: st
             result = agent(user_prompt)
             emit("output", json.dumps({"content": str(result)}))
 
+    except ConversationGone:
+        # Its user deleted it: there is no one left to tell, and nothing failed.
+        logger.info("Conversation %s was deleted during turn %s; the turn stopped", conversation_id, turn_id)
     except Exception as e:
         reference = f"{conversation_id}/{turn_id}"
         logger.error("Agent invocation failed (reference %s)", reference, exc_info=True)

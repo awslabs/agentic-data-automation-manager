@@ -33,6 +33,9 @@ RUNTIME_ENDPOINT = (os.environ.get("RUNTIME_ENDPOINT", "")
 START_TIMEOUT_SECONDS = 25
 
 
+MAX_PROMPT_CHARACTERS = 25_000
+
+
 def _chat_models() -> list[dict]:
     """The models the chat page offers (cdk_infra/agent_provider/chat_models.py); the first is the default."""
     models = json.loads(os.environ.get("CHAT_MODELS") or "[]")
@@ -101,6 +104,12 @@ def _chat(event, path_params, query_params, body):
     model_id = body.get("model")
     if not model_id:
         return error("Missing model")
+    # An array or object here reached the model check and the stored prompt as itself, and ended in a 500.
+    if not isinstance(prompt, str) or not isinstance(model_id, str):
+        return error("The prompt and the model are each text")
+    # Kept in one DynamoDB item (400 KB), JSON-escaped at up to 12 bytes a character: a longer one ended in a 500.
+    if len(prompt) > MAX_PROMPT_CHARACTERS:
+        return error(f"A prompt is at most {MAX_PROMPT_CHARACTERS:,} characters")
     if model_id not in {m["id"] for m in _chat_models()}:
         return error("Not one of the models this deployment offers (GET /api/models)")
     if "history" in body:
@@ -119,7 +128,7 @@ def _chat(event, path_params, query_params, body):
     if not conversations.valid_conversation_id(conversation_id):
         return error("Not a conversation id")
     turn_id = conversations.new_turn_id()
-    conversations.record_prompt(user_id, conversation_id, turn_id, prompt)
+    conversations.record_prompt(user_id, conversation_id, turn_id, prompt, model_id)
 
     payload = {
         "prompt": prompt,

@@ -147,6 +147,7 @@ def runtime(issuer, monkeypatch):
     monkeypatch.setattr(agent, "_identity_provider", None)
     written, started = [], []
     monkeypatch.setattr(agent, "_write_session_message", lambda *a: written.append(a))
+    monkeypatch.setattr(agent, "_claim_turn", lambda *a: written.append(a))
 
     class _Thread:
         def __init__(self, **kwargs):
@@ -217,7 +218,7 @@ def test_a_verified_callers_subject_is_the_one_the_dispatcher_acts_for(intercept
 
     def registry(key, operation, args):
         asked.append(args["user_id"])
-        raise mcp_handler.ProviderError("enough: the caller is known")
+        raise mcp_handler.ProviderRefused("enough: the caller is known")
     monkeypatch.setattr(mcp_handler, "call_provider", registry)
     forwarded = interceptor.handler(_tool_call(signed(claims(issuer, sub="sub-bob"))), None)
     arguments = forwarded["mcp"]["transformedGatewayRequest"]["body"]["params"]["arguments"]

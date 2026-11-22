@@ -106,6 +106,24 @@ class TestFailuresAreLoud:
         assert "error" in _run(query="  ")
 
 
+def test_a_failed_search_tells_the_agent_only_a_reference_the_log_keeps_with_the_cause(monkeypatch, caplog):
+    """The service's error text names accounts, roles and resources: it goes to the log, under a reference the
+    agent and the user can quote."""
+    from botocore.exceptions import ClientError
+    monkeypatch.setenv("WEB_SEARCH_MODEL_ID", "us.amazon.nova-2-lite-v1:0")
+
+    class Refusing:
+        def converse(self, **kwargs):
+            raise ClientError({"Error": {"Code": "AccessDeniedException", "Message": "User: arn:aws:sts::123456789012:"
+                               "assumed-role/AdamDev-Mcp/x is not authorized to perform: bedrock:Converse"}}, "Converse")
+    monkeypatch.setattr(web_search_handler, "_get_bedrock", lambda: Refusing())
+    caplog.set_level("ERROR")
+    error = _run()["error"]
+    assert "123456789012" not in error and "arn:aws" not in error and "Reference:" in error
+    reference = error.split("Reference:")[1].strip().rstrip(".")
+    assert any(reference in r.getMessage() and "123456789012" in (r.exc_text or "") for r in caplog.records)
+
+
 def test_what_was_searched_for_is_not_logged(bedrock, caplog):
     """A question can carry what the user is working on; the log keeps only its shape."""
     import logging

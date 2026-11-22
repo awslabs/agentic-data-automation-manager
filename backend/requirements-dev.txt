@@ -14,3 +14,5 @@ redshift_connector==2.2.0
 # The agent runtime's own packages, for the tests that import agent.py; the
 # image installs the same file.
 -r src/adam/agent_provider/agent_runtime/requirements.txt
+# test_scripts.py reads the CDK app's requirements as pip does.
+packaging==26.3

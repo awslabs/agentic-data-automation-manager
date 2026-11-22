@@ -52,7 +52,7 @@ uv pip install --python .venv -r backend/requirements-dev.txt
 # Integration tests run against local Oracle, PostgreSQL, MySQL, MariaDB, DynamoDB Local and moto.
 # Their admin passwords are generated into the git-ignored .env.test at the repository root,
 # where docker-compose.test.yml and the tests both read it; none is in the repository.
-for k in ORACLE_PASSWORD POSTGRES_PASSWORD MYSQL_ROOT_PASSWORD MARIADB_ROOT_PASSWORD; do
+for k in ORACLE_PWD POSTGRES_PASSWORD MYSQL_ROOT_PASSWORD MARIADB_ROOT_PASSWORD; do
   echo "$k=Aa1$(openssl rand -hex 12)"; done > .env.test
 docker compose -f docker-compose.test.yml up -d --wait
 

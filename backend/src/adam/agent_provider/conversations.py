@@ -52,7 +52,8 @@ def _table() -> str:
 
 
 def valid_conversation_id(value) -> bool:
-    return isinstance(value, str) and bool(_CONVERSATION_ID.match(value))
+    # fullmatch: match() lets "$" end before a trailing newline, so "<uuid>\n" would pass.
+    return isinstance(value, str) and bool(_CONVERSATION_ID.fullmatch(value))
 
 
 def new_turn_id() -> str:
@@ -63,8 +64,9 @@ def message_key(conversation_id: str, turn_id: str, seq: int) -> str:
     return f"msg#{conversation_id}#{turn_id}#{seq:06d}"
 
 
-def record_prompt(user_id: str, conversation_id: str, turn_id: str, prompt: str) -> None:
-    """Create or touch the conversation, and keep the prompt as the turn's first event."""
+def record_prompt(user_id: str, conversation_id: str, turn_id: str, prompt: str, model_id: str) -> None:
+    """Create or touch the conversation, and keep the prompt as the turn's first event, with the model it asked
+    for: the runtime runs only this prompt with this model (agent._claim_turn)."""
     now = datetime.now(UTC).isoformat()
     _ddb().update_item(
         TableName=_table(),
@@ -82,6 +84,7 @@ def record_prompt(user_id: str, conversation_id: str, turn_id: str, prompt: str)
             "session_id": {"S": conversation_id},
             "message_type": {"S": "user"},
             "content": {"S": json.dumps({"content": prompt})},
+            "model_id": {"S": model_id},
             "timestamp": {"S": now},
         },
     )
@@ -116,6 +119,8 @@ def _query(user_id: str, prefix: str) -> list[dict]:
             TableName=_table(),
             KeyConditionExpression="user_id = :u AND begins_with(sort_key, :p)",
             ExpressionAttributeValues={":u": {"S": user_id}, ":p": {"S": prefix}},
+            # Consistent: a delete removes what this finds, which must include an event written just before it.
+            ConsistentRead=True,
             **({"ExclusiveStartKey": start} if start else {}),
         )
         items.extend(page["Items"])
@@ -166,10 +171,12 @@ def _delete(event, path_params, query_params, body):
     conversation_id = path_params.get("conversation_id")
     if not valid_conversation_id(conversation_id):
         return error("Not a conversation id", 400)
+    # The header first: a turn still running writes only while it exists (the runtime's conditional write),
+    # so every event it wrote is in the query below, and none comes after.
+    header = _ddb().delete_item(TableName=_table(), ReturnValues="ALL_OLD", Key={
+        "user_id": {"S": user_id}, "sort_key": {"S": f"conv#{conversation_id}"}}).get("Attributes")
     keys = [item["sort_key"]["S"] for item in _query(user_id, f"msg#{conversation_id}#")]
-    keys += [item["sort_key"]["S"] for item in _query(user_id, f"conv#{conversation_id}")
-             if item["sort_key"]["S"] == f"conv#{conversation_id}"]
-    if not keys:
+    if not header and not keys:
         return error("No such conversation", 404)
     for i in range(0, len(keys), _BATCH):
         requests = [{"DeleteRequest": {"Key": {"user_id": {"S": user_id}, "sort_key": {"S": k}}}}

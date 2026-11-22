@@ -116,7 +116,6 @@ class AuthProviderStack(Stack):
         # every stage but prod.
         website_callbacks = [f"{website_url}/"] if website_url else []
         self.user_pool_client = self.user_pool.add_client("WebClient",
-            auth_flows=cognito.AuthFlow(user_srp=True),
             generate_secret=False,
             o_auth=cognito.OAuthSettings(
                 flows=cognito.OAuthFlows(authorization_code_grant=True),
@@ -133,7 +132,6 @@ class AuthProviderStack(Stack):
 
         # ── Quick MCP Client (confidential, auth code + PKCE) ───────────
         self.quick_client = self.user_pool.add_client("QuickClient",
-            auth_flows=cognito.AuthFlow(user_srp=True),
             generate_secret=True,
             supported_identity_providers=[
                 cognito.UserPoolClientIdentityProvider.COGNITO,
@@ -169,6 +167,14 @@ class AuthProviderStack(Stack):
             access_token_validity=Duration.hours(1),
             id_token_validity=Duration.hours(1),
         )
+        # Both sign in through the hosted UI (authorization code), so neither allows SRP: an SRP sign-in's token
+        # carries aws.cognito.signin.user.admin, which may UpdateUserAttributes, the email that names a user in
+        # every change record included. Refresh only, as the Federate provider sets them; CDK's AuthFlow can't.
+        for client in (self.user_pool_client, self.quick_client):
+            client.node.default_child.explicit_auth_flows = ["ALLOW_REFRESH_TOKEN_AUTH"]
+            # The same answer for an unknown email as for a wrong password: LEGACY's "User does not exist" told anyone
+            # which addresses have accounts (Continuum, 2026-11-22).
+            client.node.default_child.prevent_user_existence_errors = "ENABLED"
 
         # ── Admin Group ─────────────────────────────────────────────────
         # Application authorization only: who may register databases and run

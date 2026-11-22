@@ -20,7 +20,9 @@ def validate_target(host: str) -> None:
     """
     try:
         addresses = {info[4][0] for info in socket.getaddrinfo(host, None)}
-    except socket.gaierror:
+    except (OSError, UnicodeError):
+        # gaierror for a name that doesn't resolve, and another OSError when resolving fails outright (EBUSY in
+        # Lambda, for names the pen test sent); UnicodeError for a name no DNS label can hold.
         raise Rejected(f"Cannot resolve host {host!r}.") from None
     for address in addresses:
         ip = ipaddress.ip_address(address.split("%")[0])

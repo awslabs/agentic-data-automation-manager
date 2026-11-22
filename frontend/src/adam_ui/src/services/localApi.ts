@@ -344,7 +344,7 @@ export async function getAdminBestPractices(engine: SourceEngine): Promise<strin
   return (await readJson<{ guidance: string }>(response)).guidance;
 }
 
-// ── Chat (only when the agent runtime is deployed: awsConfig.agentRuntimeArn) ──
+// ── Chat (only when the agent runtime is deployed: awsConfig.chatEnabled) ──
 
 export interface Conversation {
   conversation_id: string;

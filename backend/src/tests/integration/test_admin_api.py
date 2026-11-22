@@ -1159,10 +1159,15 @@ class TestOracleTlsIsDecidedWhenTheDatabaseIsSaved:
 
     def test_a_wrong_login_with_its_own_certificate_is_refused_and_nothing_is_saved(self, oracle_saved,
                                                                                   own_certificate, oracle):
+        """Once its certificate is confirmed: before, the login isn't sent to it, so the save asks about the
+        certificate (2026-11-22; a wrong password answered ORA-01017 had reached whoever presented it)."""
         secret = _secrets().create_secret(Name=f"{SCANNER_PATH}dba-{uuid.uuid4()}", SecretString=json.dumps(
             {"username": seed.OWNER, "password": "not-the-password"}))["ARN"]
-        response = _add({"engine": "oracle", "host": own_certificate.host, "port": str(own_certificate.port),
-                         "database": oracle.dsn.rsplit("/", 1)[1], "scannerSecretArn": secret})
+        wrong = {"engine": "oracle", "host": own_certificate.host, "port": str(own_certificate.port),
+                 "database": oracle.dsn.rsplit("/", 1)[1], "scannerSecretArn": secret}
+        asked = _add(wrong)
+        assert asked["statusCode"] == 200 and "ORA-" not in _body(asked)["question"]   # this release asks with a 200
+        response = _add({**wrong, "tlsFingerprint": self._fingerprint(own_certificate.certificate)})
         assert response["statusCode"] == 400 and "ORA-01017" in _body(response)["error"]
         assert _targets() == []
 
@@ -1208,6 +1213,24 @@ class TestOracleTlsIsDecidedWhenTheDatabaseIsSaved:
         assert response["statusCode"] == 200, _body(response)
         assert _body(response)["tlsFingerprintToConfirm"] == self._fingerprint(second.certificate) != shown
         assert _targets() == []
+
+    def test_no_login_reaches_a_certificate_until_the_user_confirms_it(self, oracle_saved, oracle, tmp_path):
+        """Security Agent's code review and Continuum (2026-11-22): the probe trusted the certificate it was presented
+        and logged in through it, so the scanner's password reached the listener before the user confirmed it. Only
+        TLS handshakes may reach it, the certificate's and the refused CA-verified one, until the request confirms the
+        fingerprint of the certificate it presents."""
+        from tests.integration.tls_proxy import tls_listener
+
+        save, _, _ = oracle_saved
+        host, rest = oracle.dsn.split(":", 1)
+        with tls_listener(host, int(rest.split("/", 1)[0]), tmp_path, self_signed=True) as listener:
+            shown = _body(save(listener.port, listener.host))["tlsFingerprintToConfirm"]
+            wrong = save(listener.port, listener.host, tlsFingerprint=":".join(["AB"] * 32))
+            assert (wrong["statusCode"], _body(wrong)["tlsFingerprintToConfirm"]) == (200, shown)   # asked again
+            assert listener.forwarded == [], "a login was sent to a certificate nobody confirmed"
+            confirmed = save(listener.port, listener.host, tlsFingerprint=shown)
+            assert confirmed["statusCode"] == 201, _body(confirmed)
+            assert listener.forwarded, "the confirmed login went through it"
 
     def test_a_fingerprint_that_is_not_text_is_refused(self, oracle_saved, own_certificate):
         save, _, _ = oracle_saved

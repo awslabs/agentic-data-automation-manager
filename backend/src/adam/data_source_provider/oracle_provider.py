@@ -10,6 +10,7 @@ foreign keys, unique constraints, and check constraints.
 
 import hashlib
 import logging
+import re
 import ssl
 from datetime import datetime
 from typing import Any
@@ -28,6 +29,28 @@ from adam.data_source_provider.tls import verified_ssl_context
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
+
+
+# Only a query is run: SET TRANSACTION READ ONLY binds the transaction alone, which DDL and a PL/SQL block's
+# COMMIT end, and a WITH clause's own function may run in an autonomous transaction it does not bind. What
+# precedes the first keyword (space, comments, opening parentheses) is skipped; hints come after it.
+# Each piece has one way to match: one whitespace character a repetition, never \s+ inside one, and a comment ends at
+# its first */. A run of spaces, or of comments, could otherwise be split in exponentially many ways, each tried when
+# the keyword did not follow (Continuum, 2026-11-22).
+_COMMENT = r"/\*[^*]*\*+(?:[^/*][^*]*\*+)*/"
+_BEFORE_KEYWORD = re.compile(rf"\A(?:\s|--[^\n]*(?:\n|\Z)|{_COMMENT}|\()*")
+_QUERY = re.compile(r"(?:SELECT|WITH)\b", re.I)
+_WITH_PLSQL = re.compile(rf"WITH(?:\s|--[^\n]*(?:\n|\Z)|{_COMMENT})+(?:FUNCTION|PROCEDURE)\b", re.I)
+
+
+def _not_a_query(statement: str) -> str | None:
+    """Why this statement is refused, or None for a query."""
+    rest = statement[_BEFORE_KEYWORD.match(statement).end():]
+    if not _QUERY.match(rest):
+        return "Refused: this runs only a query, a statement that starts with SELECT or WITH."
+    if _WITH_PLSQL.match(rest):
+        return "Refused: this runs only a query, and a WITH clause that declares a function or procedure is not one."
+    return None
 
 
 # Rows read at a time while skipping to start_row.
@@ -195,6 +218,10 @@ constraints and comments visible in the ALL_* views without allowing queries on 
             except OSError as e:  # ssl.SSLError is one
                 reason = f"{reason}{_UNREADABLE}{e}"
             else:
+                # Nothing is sent to it until the owner confirms this certificate's fingerprint: a login here
+                # would hand the scanner's password to whoever presented it (Security Agent, 2026-11-22).
+                if self._row.get("confirmedFingerprint") != _fingerprint(certificate):
+                    return {"ok": False, "certificateToConfirm": True, "tlsFingerprint": _fingerprint(certificate)}
                 self._row["tlsCertificate"] = certificate
                 try:
                     self._select_one()
@@ -242,6 +269,9 @@ constraints and comments visible in the ALL_* views without allowing queries on 
     def execute_statement(self, statement: str, *, timeout_seconds: int, row_cap: int,
                              start_row: int = 0) -> dict[str, Any]:
         statement = statement.strip().rstrip(";")
+        refused = _not_a_query(statement)
+        if refused:
+            return {"status": {"code": 400}, "error": refused}
         try:
             conn = self.conn
             conn.call_timeout = timeout_seconds * 1000

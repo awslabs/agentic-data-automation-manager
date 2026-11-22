@@ -57,3 +57,12 @@ def test_a_refused_token_is_still_reported_as_one(monkeypatch, written):
     agent.run_turn("sub-user", "Bearer t", CONVERSATION, TURN, "hi", "model")
     ((kind, event),) = written
     assert kind == "error" and event["code"] == agent.GATEWAY_REFUSAL and event["reason"] == "invalid_token"
+
+
+def test_a_turn_whose_conversation_was_deleted_stops_and_writes_nothing_more(monkeypatch, written, caplog):
+    """Deleted while the turn ran: nothing is left to tell, and it is not a failure to page anyone about."""
+    monkeypatch.setattr(agent, "MCPClient", _failing_client(agent.ConversationGone(CONVERSATION)))
+    caplog.set_level(logging.INFO)
+    agent.run_turn("sub-user", "Bearer t", CONVERSATION, TURN, "hi", "model")
+    assert written == []
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]

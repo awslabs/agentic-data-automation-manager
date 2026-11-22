@@ -34,8 +34,11 @@ class EngineBuild:
 ENGINES: dict[str, EngineBuild] = {
     "oracle": EngineBuild("Oracle", "Oracle", ("oracledb==26.1.0",), ("oracle_provider.py", "tls.py"), True,
                           "oracle_provider_function_name"),
-    # scramp 1.5.0 dropped make_channel_binding, which pg8000 1.31.5 (the newest) calls on connect.
-    "postgres": EngineBuild("PostgreSQL", "Postgres", ("pg8000==1.31.5", "scramp==1.4.17"),
+    # scramp 1.5.0 dropped make_channel_binding, which pg8000 1.31.5 (the newest) calls on connect. pg8000 takes
+    # any python-dateutil>=2.8.2, and alone gets the newest (4.0.0); the bundled copy shadows the runtime's, whose
+    # botocore needs <3: 2.9.0.post0 is the newest below 3.
+    "postgres": EngineBuild("PostgreSQL", "Postgres", ("pg8000==1.31.5", "scramp==1.4.17",
+                                                       "python-dateutil==2.9.0.post0"),
                             ("postgresql_provider.py", "tls.py"), True, "postgresql_provider_function_name"),
     "mysql": EngineBuild("MySQL", "MySQL", ("PyMySQL==1.2.4",), ("mysql_provider.py", "tls.py"), True,
                          "mysql_provider_function_name"),

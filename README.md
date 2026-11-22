@@ -245,7 +245,7 @@ cd backend/src
 ../../.venv/bin/python -m pytest tests/unit -q
 # Admin passwords for the test containers, generated into the git-ignored .env.test
 # (none is written in the repository). The containers and the tests both read it.
-for k in ORACLE_PASSWORD POSTGRES_PASSWORD MYSQL_ROOT_PASSWORD MARIADB_ROOT_PASSWORD; do
+for k in ORACLE_PWD POSTGRES_PASSWORD MYSQL_ROOT_PASSWORD MARIADB_ROOT_PASSWORD; do
   echo "$k=Aa1$(openssl rand -hex 12)"; done > ../../.env.test
 docker compose -f ../../docker-compose.test.yml up -d   # Oracle, PostgreSQL, MySQL, MariaDB, DynamoDB Local, moto; on 127.0.0.1 only
 ../../.venv/bin/python -m pytest tests/integration -q -m integration

@@ -56,7 +56,7 @@ Amplify.configure({
 });
 
 // The backend deploys the chat agent only with ENABLE_CHAT; the page follows it.
-const CHAT_ENABLED = awsConfig.agentRuntimeArn !== "";
+const CHAT_ENABLED = awsConfig.chatEnabled;
 
 function AppInner({ signOut }: { signOut: () => void }) {
   const { colorScheme, toggleColorScheme } = useMantineColorScheme();
@@ -184,5 +184,6 @@ export default function App() {
       </Center>
     );
   }
-  return signedIn ? <AppInner signOut={() => void signOut().then(() => window.location.reload())} /> : null;
+  // signOut sends the browser to Cognito's /logout itself, ending its session there; a reload after it cancelled that.
+  return signedIn ? <AppInner signOut={() => void signOut()} /> : null;
 }

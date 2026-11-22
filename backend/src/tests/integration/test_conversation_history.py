@@ -148,6 +148,58 @@ class TestDeleting:
         assert alices() == keeping
 
 
+class TestATurnStillRunningWhenItsConversationIsDeleted:
+    """The delete removes what the conversation has; a turn still running must not write more after it, or the
+    user's deleted conversation would keep its answers, with nothing listing them."""
+
+    def test_writes_nothing_into_it(self, history):
+        _, conversations, client, table, runtime = history
+        doomed = str(uuid.uuid4())
+        _ask(history, ALICE, "q", doomed)
+        turn = json.loads(runtime.requests[-1][3])["turn_id"]
+        assert _call(conversations, ALICE, DELETE, {"conversation_id": doomed})[0] == 200
+        try:
+            runtime_agent._write_session_message(ALICE, doomed, turn, 2, "output",
+                                                 json.dumps({"content": "the rest of the answer"}))
+        except runtime_agent.ConversationGone:
+            pass
+        left = [i["sort_key"]["S"] for i in client.query(
+            TableName=table, KeyConditionExpression="user_id = :u",
+            ExpressionAttributeValues={":u": {"S": ALICE}})["Items"] if doomed in i["sort_key"]["S"]]
+        assert left == []
+
+    def test_a_write_landing_during_the_delete_is_not_left_behind(self, history, monkeypatch):
+        """The turn writes again right after the delete has listed the conversation's events: the header goes
+        first, so that write finds no conversation, instead of landing after the list was taken."""
+        _, conversations, client, table, runtime = history
+        doomed = str(uuid.uuid4())
+        _ask(history, ALICE, "q", doomed)
+        turn = json.loads(runtime.requests[-1][3])["turn_id"]
+        listing = conversations._query
+
+        def racing(user_id, prefix):
+            found = listing(user_id, prefix)
+            if prefix.startswith("msg#"):
+                try:
+                    runtime_agent._write_session_message(ALICE, doomed, turn, 3, "output", json.dumps({"content": "late"}))
+                except runtime_agent.ConversationGone:
+                    pass
+            return found
+        monkeypatch.setattr(conversations, "_query", racing)
+        assert _call(conversations, ALICE, DELETE, {"conversation_id": doomed})[0] == 200
+        left = [i["sort_key"]["S"] for i in client.query(
+            TableName=table, KeyConditionExpression="user_id = :u",
+            ExpressionAttributeValues={":u": {"S": ALICE}})["Items"] if doomed in i["sort_key"]["S"]]
+        assert left == []
+
+    def test_a_turn_in_a_conversation_that_exists_still_writes(self, history):
+        _, conversations, client, table, runtime = history
+        kept = str(uuid.uuid4())
+        _ask(history, ALICE, "q", kept)
+        status, body = _call(conversations, ALICE, MESSAGES, {"conversation_id": kept})
+        assert status == 200 and [m["event"] for m in body["messages"]] == ["user", "output"], body
+
+
 class TestARequestThatCannotBeServedIsRefused:
 
     @pytest.mark.parametrize("body, refusal", [

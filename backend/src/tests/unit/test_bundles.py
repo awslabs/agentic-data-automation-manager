@@ -57,6 +57,9 @@ _SCANNER_COMMON = {
     SH + "statement_limits.py",
 }
 
+# pg8000 with the python-dateutil the runtime's botocore takes (<3), not the newest pg8000 alone would get.
+POSTGRES_PIP = {"pg8000==1.31.5", "scramp==1.4.17", "python-dateutil==2.9.0.post0"}
+
 # function -> (pip packages, every file in its bundle)
 EXPECTED = {
     "T-Auth/InvitationMessageTrigger": (set(), {"invitation_message_trigger.py"}),
@@ -82,7 +85,7 @@ EXPECTED = {
         "api_handler.py", "chat.py", "conversations.py", "shared/__init__.py", "shared/http_response.py",
     }),
     "T-External/OracleProviderFunction": ({"oracledb==26.1.0"}, ORACLE_PROVIDER),
-    "T-External/PostgreSQLProviderFunction": ({"pg8000==1.31.5", "scramp==1.4.17"}, POSTGRES_PROVIDER),
+    "T-External/PostgreSQLProviderFunction": (POSTGRES_PIP, POSTGRES_PROVIDER),
     "T-External/MySQLProviderFunction": ({"PyMySQL==1.2.4"}, _PROVIDER_COMMON | MYSQL_FILES),
     "T-External/MariaDBProviderFunction": ({"PyMySQL==1.2.4"}, _PROVIDER_COMMON | MARIADB_FILES),
     "T-External/RedshiftProviderFunction": (REDSHIFT_PIP, _PROVIDER_COMMON | REDSHIFT_FILES),
@@ -100,7 +103,7 @@ EXPECTED = {
     }),
     "T-External/OracleScannerFunction": ({"oracledb==26.1.0"}, _SCANNER_COMMON | {
         DB + "oracle_provider.py", DB + "tls.py", CA_BUNDLE}),
-    "T-External/PostgresScannerFunction": ({"pg8000==1.31.5", "scramp==1.4.17"}, _SCANNER_COMMON | {
+    "T-External/PostgresScannerFunction": (POSTGRES_PIP, _SCANNER_COMMON | {
         DB + "postgresql_provider.py", DB + "tls.py", CA_BUNDLE}),
     "T-External/MySQLScannerFunction": ({"PyMySQL==1.2.4"}, _SCANNER_COMMON | MYSQL_FILES),
     "T-External/MariaDBScannerFunction": ({"PyMySQL==1.2.4"}, _SCANNER_COMMON | MARIADB_FILES),

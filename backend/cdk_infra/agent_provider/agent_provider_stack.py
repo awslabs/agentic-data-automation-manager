@@ -349,10 +349,13 @@ class AgentProviderStack(Stack):
             runtime_role.add_to_policy(iam.PolicyStatement(
                 actions=["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"],
                 resources=chat_models.invoke_resources(self.region, self.account)))
-            # The runtime appends events for the stream processor, and reads the conversation's
-            # earlier turns as history, under the caller its token verifies; it never deletes.
+            # The runtime appends events for the stream processor, only while their conversation exists, and
+            # starts a turn only as the chat route recorded it (ConditionCheckItem, both), and reads its
+            # earlier turns as history, under the caller its token
+            # verifies; it never deletes.
             runtime_role.add_to_policy(iam.PolicyStatement(
-                actions=["dynamodb:PutItem", "dynamodb:Query"], resources=[sessions_table.table_arn]))
+                actions=["dynamodb:PutItem", "dynamodb:ConditionCheckItem", "dynamodb:Query"],
+                resources=[sessions_table.table_arn]))
             stage.data_key(self).grant_encrypt_decrypt(runtime_role)
             nag.acknowledge(runtime_role, "IAM5", RUNTIME_TELEMETRY, findings=["Resource::*"])
             cfn_nag.skip_role_policies(runtime_role, "W12", RUNTIME_TELEMETRY)
@@ -491,7 +494,7 @@ class AgentProviderStack(Stack):
         # them back, deletes them, and writes the "your chat failed" event. Every call
         # is keyed by the caller's verified sub (conversations.py).
         api_lambda.add_to_role_policy(iam.PolicyStatement(
-            actions=["dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:Query",
+            actions=["dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:Query", "dynamodb:DeleteItem",
                      "dynamodb:BatchWriteItem"],
             resources=[sessions_table.table_arn]))
         stage.data_key(self).grant_encrypt_decrypt(api_lambda)
@@ -512,7 +515,8 @@ class AgentProviderStack(Stack):
             # shared/http_response.py would never apply. CORS is decided there, from the
             # origin_* SSM parameters; the OPTIONS route below sends preflights to it.
         )
-        # Who called which route and how it answered, the record a security review asks for;
+        # Who called which route, on what (the path names the resource), and how it answered, the
+        # record a security review asks for;
         # and, since /api/chat starts a model invocation, a rate limit. Declared where the
         # default stage was, so it is the same stage.
         api_stage = apigwv2.HttpStage(http_api, "DefaultStage", http_api=http_api, stage_name="$default",
@@ -522,7 +526,7 @@ class AgentProviderStack(Stack):
                 apigw.AccessLogFormat.custom(json.dumps({
                     "requestId": "$context.requestId", "time": "$context.requestTime",
                     "ip": "$context.identity.sourceIp", "sub": "$context.authorizer.claims.sub",
-                    "route": "$context.routeKey", "status": "$context.status",
+                    "route": "$context.routeKey", "path": "$context.path", "status": "$context.status",
                     "latencyMs": "$context.responseLatency", "error": "$context.error.message"}))),
             throttle=apigwv2.ThrottleSettings(rate_limit=API_RATE_LIMIT, burst_limit=API_BURST_LIMIT))
 

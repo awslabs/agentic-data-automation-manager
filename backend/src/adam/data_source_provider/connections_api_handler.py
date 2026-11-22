@@ -142,23 +142,30 @@ def _store(user_id: str, entry: dict, username: str, password: str) -> dict:
     try:
         registry.put_connection(item)
     except (ClientError, BotoCoreError):
-        _remove_secret(secret_name)
+        try:
+            _remove_secret(secret_name)
+        except (ClientError, BotoCoreError):
+            # Neither the row nor the secret's deletion went through: this line is all that names it.
+            logger.exception("Secret %s is left with no row naming it", secret_name)
         raise
     return item
 
 
 def _remove_secret(secret_name: str) -> None:
+    """Delete a login's secret. One already gone counts as deleted; any other failure is raised."""
     try:
         _get_secrets().delete_secret(SecretId=secret_name, ForceDeleteWithoutRecovery=True)
-    except (ClientError, BotoCoreError):
-        logger.exception("Failed to delete secret %s", secret_name)
+    except ClientError as e:
+        if e.response.get("Error", {}).get("Code") != "ResourceNotFoundException":
+            raise
 
 
 def _remove(item: dict) -> None:
-    registry.delete_connection(item["userId"], item["connectionId"])
+    # The secret first: its row is the only record of its name, so the row goes only once the secret has.
     # A connection to a disabled version has no secret left: its provider deleted it.
     if item.get("secretName"):
         _remove_secret(item["secretName"])
+    registry.delete_connection(item["userId"], item["connectionId"])
 
 
 def _probe_stored(item: dict, entry: dict) -> str | None:

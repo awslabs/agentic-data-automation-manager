@@ -235,6 +235,7 @@ class TestNoBroadGrants:
             "xray:GetSamplingRules", "xray:GetSamplingTargets", "cloudwatch:PutMetricData",
             # the chat page's models, the events the browser reads, and the conversation's history
             "bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream", "dynamodb:PutItem", "dynamodb:Query",
+            "dynamodb:ConditionCheckItem",   # an event is written only while its conversation exists
             # the sessions table's key, to write and read those events
             "kms:Decrypt", "kms:Encrypt", "kms:ReEncrypt*", "kms:GenerateDataKey*",
         }, granted
@@ -759,7 +760,8 @@ class TestApiFunctionDataAccess:
         grants = [s for s in _role_statements(templates, "ApiFunction")
                   if any(a.startswith("dynamodb:") for a in _actions(s))]
         assert [sorted(_actions(s)) for s in grants] == [sorted([
-            "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:Query", "dynamodb:BatchWriteItem"])]
+            "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:Query", "dynamodb:DeleteItem",
+            "dynamodb:BatchWriteItem"])]
         (table,) = templates["agent"].find_resources("AWS::DynamoDB::Table")
         assert _resources(grants[0]) == [{"Fn::GetAtt": [table, "Arn"]}]
 
@@ -849,7 +851,10 @@ class TestApiGateway:
         (log_group,) = [k for k in templates["agent"].find_resources("AWS::Logs::LogGroup")
                         if k.startswith("HttpApiAccessLogs")]
         assert settings["DestinationArn"] == {"Fn::GetAtt": [log_group, "Arn"]}
-        assert {"sub", "route", "status", "ip"} <= set(json.loads(settings["Format"])), settings["Format"]
+        logged = json.loads(settings["Format"])
+        assert {"sub", "route", "status", "ip"} <= set(logged), settings["Format"]
+        # The route is a pattern ("DELETE /api/scan-targets/{proxy+}"); the path says which one.
+        assert logged["path"] == "$context.path", settings["Format"]
 
     def test_the_default_stage_is_throttled(self, templates):
         (stage,) = templates["agent"].find_resources("AWS::ApiGatewayV2::Stage").values()
@@ -874,6 +879,25 @@ class TestCognito:
         for resource in templates["auth"].find_resources("AWS::Cognito::UserPoolClient").values():
             flows = resource["Properties"].get("ExplicitAuthFlows", [])
             assert "ALLOW_USER_PASSWORD_AUTH" not in flows
+
+    def test_no_client_signs_in_with_srp_so_no_users_token_may_rewrite_their_attributes(self, templates):
+        """SRP sign-in gives a user a token with aws.cognito.signin.user.admin, which may UpdateUserAttributes: the
+        email included, which names them in every change record. The website and Quick sign in through the hosted
+        UI, whose tokens carry only the scopes their client asks for."""
+        clients = templates["auth"].find_resources("AWS::Cognito::UserPoolClient").values()
+        assert clients
+        for resource in clients:
+            props = resource["Properties"]
+            assert props["ExplicitAuthFlows"] == ["ALLOW_REFRESH_TOKEN_AUTH"], props["ExplicitAuthFlows"]
+            assert "aws.cognito.signin.user.admin" not in json.dumps(props.get("AllowedOAuthScopes", []))
+
+    def test_no_client_says_whether_an_email_has_an_account(self, templates):
+        """Continuum (2026-11-22): with LEGACY, the hosted UI's sign-in and the forgot-password call answered "User
+        does not exist" for an unknown email, so anyone could test which addresses have accounts."""
+        clients = templates["auth"].find_resources("AWS::Cognito::UserPoolClient").values()
+        assert clients
+        for resource in clients:
+            assert resource["Properties"].get("PreventUserExistenceErrors") == "ENABLED", resource["Properties"]
 
     def test_self_signup_is_off(self, templates):
         for resource in templates["auth"].find_resources("AWS::Cognito::UserPool").values():

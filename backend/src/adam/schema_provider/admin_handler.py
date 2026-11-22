@@ -307,16 +307,19 @@ def _invoke_ingestion(payload: dict, what: str) -> dict:
     return result
 
 
-def _require_login(target: dict, caller: str, *, allow_plaintext: bool = False) -> dict:
+def _require_login(target: dict, caller: str, *, allow_plaintext: bool = False,
+                   confirmed_fingerprint: str | None = None) -> dict:
     """The engine's scanner function logs in as the target's scanner, as a scan would.
 
     Returns the target with what the login found about TLS, for an engine whose
     provider decides it (Oracle); the probe tries TLS first, and logs in without it only when
-    `allow_plaintext` (its owner confirmed). A saved version's login is checked over the
+    `allow_plaintext` (its owner confirmed); through a certificate no CA signed, only once
+    `confirmed_fingerprint` is that certificate's. A saved version's login is checked over the
     transport it recorded, its pinned certificate included, never found again.
     """
     location = {f: target[f] for f in (*scan_targets.FIELDS, *scan_targets.TRANSPORT_FIELDS) if f in target}
-    confirmed = {"allowPlaintext": True} if allow_plaintext else {}
+    confirmed = {**({"allowPlaintext": True} if allow_plaintext else {}),
+                 **({"confirmedFingerprint": confirmed_fingerprint} if confirmed_fingerprint else {})}
     try:
         # The asking administrator's: the check counts against their limit on tried logins (login_attempts).
         result = _call_scanner(target["engine"], "probe", {
@@ -326,6 +329,8 @@ def _require_login(target: dict, caller: str, *, allow_plaintext: bool = False) 
         raise Rejected("The scanner login could not be checked; the scanner function's log has the reason.") from e
     if result.get("plaintextToConfirm"):
         raise _PlaintextToConfirm(target["identity"], str(result.get("tlsWarning", "")))
+    if result.get("certificateToConfirm"):
+        raise _CertificateToConfirm(target["identity"], str(result.get("tlsFingerprint", "")))
     if not result.get("ok"):
         raise Rejected("The scanner login could not be checked.")
     if "tls" not in result:
@@ -566,7 +571,7 @@ def _create_version(*, location: dict, choice: dict, schedule: str | None, setti
             **settings, "identity": identity, **location,
             "scannerSecretArn": arn, "scannerSecretManaged": managed, "disabled": False,
             "createdBy": caller["by"], "createdBySub": caller["sub"], "createdAt": caller["at"]}, caller["sub"],
-            allow_plaintext=plaintext)
+            allow_plaintext=plaintext, confirmed_fingerprint=confirmed)
         # The certificate this login was presented, not one an earlier request was: a swap between them is asked about.
         if target.get("tlsCertificate"):
             presented = _certificate_fingerprint(target["tlsCertificate"])
@@ -741,6 +746,7 @@ def _start_scan(event, path_params, query_params, body):
 @bad_request
 def _admin_best_practices(event, path_params, query_params, body):
     """How an administrator should set up user and scanner accounts for one engine, from its provider."""
+    get_user_id(event)   # as every route: only an access token, never an ID token
     require_group(event, ADMIN_GROUP)
     engine = str((path_params or {}).get("engine", "")).strip().lower()
     guidance = _call_scanner(engine, "get_admin_best_practices", {}, f"Reading the {engine} administrator guidance")

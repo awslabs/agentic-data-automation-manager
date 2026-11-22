@@ -334,3 +334,29 @@ class TestEveryValueInARowIsKept:
         result = rows_response(["id", "id", "id_2"], [[1, 10, 100]], False)
         assert result["columns"] == ["id", "id_3", "id_2"]
         assert result["rows"] == [{"id": 1, "id_3": 10, "id_2": 100}]
+
+    def test_many_repeats_of_one_name_are_labelled_quickly(self):
+        """Continuum (2026-11-22): each repeat searched every label so far for each suffix it tried, so a select list
+        repeating one name took time in the cube of its length. In a subprocess, so the old code fails, not hangs."""
+        import subprocess
+        import sys
+        from pathlib import Path
+        script = ("from adam.data_source_provider.data_source_provider import unique_labels; "
+                  "labels = unique_labels(['a'] * 20000 + ['a_2']); "
+                  "assert len(set(labels)) == len(labels) and labels[:3] == ['a', 'a_3', 'a_4'] "
+                  "and labels[-1] == 'a_2', labels[:3]")
+        done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=10,
+                              cwd=Path(__file__).resolve().parents[2])
+        assert done.returncode == 0, done.stderr
+
+
+def test_a_failed_statement_leaves_the_databases_words_out_of_the_log(caplog):
+    """Continuum (2026-11-22): the database's message was logged verbatim, and a statement can put row values in it
+    (CAST(card AS int) names the card). Its caller gets the reason; the log says only that it failed."""
+    from adam.data_source_provider.data_source_provider import failure_response
+
+    error = RuntimeError('invalid input syntax for type integer: "4111-1111-1111-1111"')
+    with caplog.at_level("INFO"):
+        response = failure_response(error)
+    assert response == {"status": {"code": 500}, "error": str(error)}
+    assert "execute_statement failed" in caplog.text and "4111" not in caplog.text

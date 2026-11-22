@@ -10,6 +10,8 @@ provider stopped it. Every statement below starts with SELECT or WITH, so the
 old prefix check let all of them through.
 """
 
+import uuid
+
 import pytest
 
 from adam.data_source_provider.credential_provider import Credential
@@ -148,16 +150,55 @@ class TestWritesAreRefusedByTheDatabase:
     provider reads these statements; the database refuses them."""
 
     @ORACLE_ONLY
-    @pytest.mark.parametrize("write", [
+    @pytest.mark.parametrize("statement", [
         "DELETE FROM {audit}",
         "INSERT INTO {audit} VALUES (99, 'x')",
         "UPDATE {audit} SET note = 'x'",
+        # DDL commits first, ending the read-only transaction; a block's COMMIT does the same.
+        "DROP TABLE {scratch}",
+        "TRUNCATE TABLE {audit}",
+        "CREATE TABLE {scratch}2 AS SELECT * FROM {audit}",
+        "BEGIN COMMIT; DELETE FROM {audit}; COMMIT; END;\n--",
+        "DECLARE n NUMBER; BEGIN COMMIT; DELETE FROM {audit}; COMMIT; END;\n--",
+        "/* a note */ BEGIN COMMIT; DELETE FROM {audit}; COMMIT; END;\n--",
+        # A WITH clause's own function, in an autonomous transaction the read-only one does not bind.
+        "WITH FUNCTION wipe RETURN NUMBER IS PRAGMA AUTONOMOUS_TRANSACTION; BEGIN DELETE FROM {audit}; COMMIT; "
+        "RETURN 1; END; SELECT wipe FROM dual",
     ])
-    def test_a_data_change_is_refused_by_the_read_only_transaction_on_oracle(self, engine, write):
+    def test_only_a_query_runs_on_oracle(self, engine, oracle, statement):
+        """SET TRANSACTION READ ONLY binds only the transaction, which DDL and a block's COMMIT end: the provider
+        runs a query (SELECT or WITH, declaring no function or procedure) and nothing else."""
+        import oracledb
         _, provider, sql = engine
-        result = _run(provider, write.format(audit=sql["audit"]))
-        assert "ORA-01456" in result["error"], result
-        assert _audit_rows(provider, sql) == 1
+        scratch = f"mcp_dev.scratch_{uuid.uuid4().hex[:8]}"
+        with oracledb.connect(user=seed.OWNER, password=oracle.owner_password, dsn=oracle.dsn) as c, c.cursor() as cur:
+            cur.execute(f"CREATE TABLE {scratch} (n NUMBER)")
+        try:
+            result = _run(provider, statement.format(audit=sql["audit"], scratch=scratch))
+            assert result["status"]["code"] != 200 and "only a query" in result.get("error", ""), result
+            assert _audit_rows(provider, sql) == 1
+            tables = _lower(_run(provider, "SELECT COUNT(*) AS n FROM all_tables WHERE owner = 'MCP_DEV' AND "
+                                           f"table_name IN ('{scratch.split('.')[1].upper()}', "
+                                           f"'{scratch.split('.')[1].upper()}2')")["rows"][0])
+            assert tables["n"] == 1, "the scratch table is there, and no copy of it"
+        finally:
+            with oracledb.connect(user=seed.OWNER, password=oracle.owner_password, dsn=oracle.dsn) as c, \
+                    c.cursor() as cur:
+                for name in (scratch, scratch + "2"):
+                    cur.execute(f"BEGIN EXECUTE IMMEDIATE 'DROP TABLE {name}'; "
+                                "EXCEPTION WHEN OTHERS THEN IF SQLCODE != -942 THEN RAISE; END IF; END;")
+
+    @ORACLE_ONLY
+    @pytest.mark.parametrize("statement", [
+        "-- why\nSELECT * FROM {clients}",
+        "/* why */ WITH t AS (SELECT 1 AS n FROM dual) SELECT n FROM t",
+        "(SELECT 1 AS n FROM dual)",
+        "select 1 as n from dual",
+    ])
+    def test_a_query_still_runs_on_oracle(self, engine, statement):
+        _, provider, sql = engine
+        result = _run(provider, statement.format(clients=sql["clients"]))
+        assert result["status"]["code"] == 200, result
 
     @POSTGRES_ONLY
     @pytest.mark.parametrize("write", [

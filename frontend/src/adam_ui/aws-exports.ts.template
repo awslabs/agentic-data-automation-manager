@@ -6,7 +6,7 @@ export interface AWSConfig {
   gatewayScope: string;
   httpApiUrl: string;
   eventsHttpEndpoint: string;
-  agentRuntimeArn: string;
+  chatEnabled: boolean;
 }
 
 const awsConfig: AWSConfig = {
@@ -17,7 +17,7 @@ const awsConfig: AWSConfig = {
   gatewayScope: "<GATEWAY_SCOPE>",
   httpApiUrl: "<HTTP_API_URL>",
   eventsHttpEndpoint: "<EVENTS_API_ENDPOINT>",
-  agentRuntimeArn: "<RUNTIME_ARN>",
+  chatEnabled: <CHAT_ENABLED>,
 };
 
 export default awsConfig;

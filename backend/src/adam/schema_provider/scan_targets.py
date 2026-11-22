@@ -169,8 +169,13 @@ def read_all() -> list[dict]:
             return [_entry(i) for i in items]
 
 
+# DynamoDB holds no partition key over 2048 bytes, so no registration has a longer id; asked for one, it refuses
+# the request rather than answering that there is none.
+_MAX_KEY_BYTES = 2048
+
+
 def get(target_id: str) -> dict | None:
-    if not target_id:
+    if not target_id or len(target_id.encode()) > _MAX_KEY_BYTES:
         return None
     item = _table().get_item(Key=_key(target_id), ConsistentRead=True).get("Item")
     return _entry(item) if item else None

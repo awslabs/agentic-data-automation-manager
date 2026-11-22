@@ -30,6 +30,7 @@ class TlsListener:
     ca_file: str
     certificate: str  # what it presents, PEM
     handshakes: list = field(default_factory=list)  # one entry per completed TLS handshake
+    forwarded: list = field(default_factory=list)   # the size of each read a client sent on to the database
 
 
 def _self_signed(directory: Path) -> tuple[Path, Path, Path]:
@@ -78,9 +79,11 @@ def _certificates(directory: Path) -> tuple[Path, Path, Path]:
     return paths
 
 
-def _pump(source, sink):
+def _pump(source, sink, record: list | None = None):
     try:
         while data := source.recv(65536):
+            if record is not None:
+                record.append(len(data))
             sink.sendall(data)
     except OSError:
         pass
@@ -114,7 +117,7 @@ def tls_listener(upstream_host: str, upstream_port: int, directory: Path, *, sel
                 continue
             listener.handshakes.append(wrapped.version())
             upstream = socket.create_connection((upstream_host, upstream_port))
-            threading.Thread(target=_pump, args=(wrapped, upstream), daemon=True).start()
+            threading.Thread(target=_pump, args=(wrapped, upstream, listener.forwarded), daemon=True).start()
             threading.Thread(target=_pump, args=(upstream, wrapped), daemon=True).start()
 
     threading.Thread(target=serve, daemon=True).start()

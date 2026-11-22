@@ -17,6 +17,7 @@ import secrets
 
 import boto3
 import pytest
+from botocore.exceptions import ClientError
 
 from adam.data_source_provider import connections_api_handler as connections
 from adam.data_source_provider.connection_opening import registered
@@ -191,6 +192,45 @@ class TestExisting:
         connections._delete_connection(_event(ALICE), {"connectionId": cid}, {}, None)
         assert _rows(api, ALICE) == [] and _secrets() == before
 
+
+
+class TestALoginsSecretIsNeverLeftWithNothingNamingIt:
+    """A login's secret is named only by its row, so the row goes only once the secret has: when Secrets Manager
+    cannot delete it, the row stays to name it, and the failure is raised, not logged and passed over. Otherwise a
+    password the user never saved, from a test before saving, could stay stored where nothing would find it again."""
+
+    @staticmethod
+    def _deletes_fail(monkeypatch):
+        real = connections._get_secrets()
+
+        class Failing:   # Secrets Manager, throttling every delete
+            def __getattr__(self, name):
+                return getattr(real, name)
+
+            def delete_secret(self, **kwargs):
+                raise ClientError({"Error": {"Code": "ThrottlingException", "Message": "Rate exceeded"}}, "DeleteSecret")
+        monkeypatch.setattr(connections, "_get_secrets", lambda: Failing())
+
+    @staticmethod
+    def _named(api, user=ALICE) -> set[str]:
+        return {i["secretName"]["S"] for i in boto3.client("dynamodb").scan(TableName=api.table)["Items"]
+                if i["userId"]["S"] == user and "secretName" in i}
+
+    def test_a_test_whose_secret_cannot_be_deleted_keeps_the_row_naming_it(self, api, postgres, monkeypatch):
+        before = _secrets()
+        self._deletes_fail(monkeypatch)
+        with pytest.raises(ClientError):
+            connections._test_connection(_event(ALICE), {}, {}, _pg_body(postgres))
+        left = _secrets() - before
+        assert len(left) == 1 and left <= self._named(api), "the secret left behind is named by a row"
+
+    def test_a_delete_whose_secret_cannot_be_deleted_keeps_the_row_naming_it(self, api, postgres, monkeypatch):
+        cid = _body(connections._create_connection(_event(ALICE), {}, {}, _pg_body(postgres)))["connectionId"]
+        named = self._named(api)
+        self._deletes_fail(monkeypatch)
+        with pytest.raises(ClientError):
+            connections._delete_connection(_event(ALICE), {"connectionId": cid}, {}, None)
+        assert _rows(api, ALICE) == [cid] and self._named(api) == named <= _secrets()
 
 class TestUpdate:
     def _create(self, postgres):

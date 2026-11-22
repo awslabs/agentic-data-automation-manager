@@ -91,8 +91,15 @@ def list_user_connections(user_id: str) -> list[dict]:
             return items
 
 
+# DynamoDB holds no sort key over 1024 bytes, so no connection has a longer id; asked for one, it refuses the
+# request rather than answering that there is none.
+_MAX_SORT_KEY_BYTES = 1024
+
+
 def get_connection(user_id: str, connection_id: str) -> dict:
     """The one row a provider was asked to use, by key."""
+    if len(str(connection_id or "").encode()) > _MAX_SORT_KEY_BYTES:
+        raise ConnectionNotFound(f"No connection {str(connection_id)[:64]!r}... for this user.")
     item = _table().get_item(Key={"userId": require_user_id(user_id),
                                   "connectionId": str(connection_id or "")}).get("Item")
     if item is None:

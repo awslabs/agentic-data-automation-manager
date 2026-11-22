@@ -8,6 +8,7 @@ Bedrock permissions, and the dispatcher only routes database tool calls.
 """
 
 import logging
+import uuid
 from typing import Any
 
 import boto3
@@ -65,9 +66,12 @@ def search(query: str, num_results: int) -> dict:
             messages=[{"role": "user", "content": [{"text": query}]}],
             toolConfig={"tools": [{"systemTool": {"name": "nova_grounding"}}]},
         )
-    except (ClientError, BotoCoreError) as e:
-        logger.exception("web_search failed")
-        return gateway_event.error(f"Web search failed: {e}")
+    except (ClientError, BotoCoreError):
+        # The service's text names accounts, roles and resources: the log keeps it, under a reference the
+        # agent and the user can quote.
+        reference = uuid.uuid4().hex[:12]
+        logger.exception("web_search failed (reference %s)", reference)
+        return gateway_event.error(f"Web search failed. Reference: {reference}.")
 
     answer_parts: list[str] = []
     sources: list[dict[str, str]] = []

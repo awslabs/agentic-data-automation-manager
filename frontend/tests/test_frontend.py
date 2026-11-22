@@ -214,7 +214,16 @@ def test_a_missing_backend_output_stops_the_build_instead_of_shipping_a_blank(tm
 def test_without_the_agent_runtime_the_ui_is_built_with_chat_off(tmp_path):
     result = _run_build_script(tmp_path, _without("RuntimeArn"))
     assert result.returncode == 0, result.stderr
-    assert 'agentRuntimeArn: ""' in (tmp_path / "ui" / "src" / "aws-exports.ts").read_text()
+    assert "chatEnabled: false," in (tmp_path / "ui" / "src" / "aws-exports.ts").read_text()
+
+
+def test_with_the_agent_runtime_chat_is_on_and_the_page_names_no_account(tmp_path):
+    """The page needs only whether chat is deployed; the runtime's ARN names the AWS account (code review)."""
+    result = _run_build_script(tmp_path, BACKEND_OUTPUTS)
+    assert result.returncode == 0, result.stderr
+    built = (tmp_path / "ui" / "src" / "aws-exports.ts").read_text()
+    assert "chatEnabled: true," in built
+    assert "123456789012" not in built and "arn:aws" not in built
 
 
 def test_only_the_deployment_handler_is_exempt_from_keyed_settings(tmp_path):

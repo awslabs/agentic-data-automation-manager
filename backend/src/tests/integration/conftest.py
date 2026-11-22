@@ -44,7 +44,7 @@ def pytest_collection_modifyitems(items):
 # Each container's admin password, from the git-ignored .env.test the containers were
 # started with (docker-compose.test.yml). None is written in this repository.
 _ENV_TEST = Path(__file__).resolve().parents[4] / ".env.test"
-_ADMIN_PASSWORD_KEYS = {"oracle": "ORACLE_PASSWORD", "postgres": "POSTGRES_PASSWORD",
+_ADMIN_PASSWORD_KEYS = {"oracle": "ORACLE_PWD", "postgres": "POSTGRES_PASSWORD",
                         "mysql": "MYSQL_ROOT_PASSWORD", "mariadb": "MARIADB_ROOT_PASSWORD"}
 
 

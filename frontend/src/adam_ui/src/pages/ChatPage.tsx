@@ -287,7 +287,7 @@ export function ChatPage({ conversationId, onConversationStarted, onConversation
           </Text>
           <Group justify="flex-end">
             <Button variant="default" onClick={() => setSignInStale(false)}>Not now</Button>
-            <Button onClick={() => void signOut().then(() => window.location.reload())}>Sign out</Button>
+            <Button onClick={() => void signOut()}>Sign out</Button>
           </Group>
         </Stack>
       </Modal>

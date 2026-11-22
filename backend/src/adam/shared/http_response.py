@@ -9,6 +9,7 @@ import logging
 import os
 import re
 import time
+from collections.abc import Iterator
 from decimal import Decimal
 from typing import Any
 
@@ -210,7 +211,9 @@ def success(body: Any, status_code: int = 200, *, origin: str = "") -> dict:
 
 
 _ARN_RE = re.compile(r"arn:aws[a-z\-]*:[^:\s]+:[^:\s]*:\d{12}:[^\s,\"']+")
-_ACCOUNT_RE = re.compile(r"\b\d{12}\b")
+# Twelve digits alone, but not a UUID's last group (after four hex digits and a hyphen), which is all digits in
+# about one UUID in 280: an error naming such an id would name a different one.
+_ACCOUNT_RE = re.compile(r"(?<![0-9a-fA-F]{4}-)\b\d{12}\b")
 
 
 def sanitize_error(message: str) -> str:
@@ -226,6 +229,32 @@ def error(message: str, status_code: int = 400, *, origin: str = "") -> dict:
         "headers": _cors_headers(origin),
         "body": json.dumps({"error": sanitize_error(message)}),
     }
+
+
+def _strings(value) -> Iterator[str]:
+    """Every string in a parsed JSON body, keys included; iterative, as the body may nest deeply."""
+    stack = [value]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, str):
+            yield item
+        elif isinstance(item, dict):
+            stack.extend(item)
+            stack.extend(item.values())
+        elif isinstance(item, list):
+            stack.extend(item)
+
+
+def _is_text(value: str) -> bool:
+    """No NUL, which ends a field in the database drivers' wire protocols (a NUL in a login's database name added
+    PostgreSQL startup parameters of the caller's choosing), and no unpaired surrogate, which UTF-8 can't encode."""
+    if "\x00" in value:
+        return False
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
 def route_request(event: dict, routes: dict) -> dict:
@@ -277,10 +306,17 @@ def route_request(event: dict, routes: dict) -> dict:
     query_params = event.get("queryStringParameters") or {}
     body = None
     if event.get("body"):
+        # Every route that takes a body takes a JSON object; anything else is the caller's mistake, not a 500.
+        # ValueError covers JSONDecodeError and an integer too long to convert; RecursionError, nesting too deep.
         try:
             body = json.loads(event["body"])
-        except (json.JSONDecodeError, TypeError):
-            body = event["body"]
+        except (ValueError, TypeError, RecursionError):
+            body = None
+        if not isinstance(body, dict):
+            return error("Expected a JSON object.", 400, origin=origin)
+        if not all(_is_text(s) for s in _strings(body)):
+            return error("Text in a request may not hold a NUL character or an unpaired surrogate.", 400,
+                         origin=origin)
 
     try:
         result = handler(event, path_params, query_params, body)

@@ -26,13 +26,19 @@ logger = logging.getLogger(__name__)
 def unique_labels(columns: list[str]) -> list[str]:
     """The result's column names, each unique: a join returns `id` twice, and a row keyed
     by name would keep only the last. A repeat becomes `id_2`, `id_3`, ... ."""
+    # Sets, and where each name's suffixes got to: a select list repeating one name took time in the cube of its
+    # length searching lists (Continuum, 2026-11-22). The labels are the same.
     labels: list[str] = []
+    taken, names, next_suffix = set(), set(columns), {}
     for column in columns:
-        label, n = column, 1
-        while label in labels or (n > 1 and label in columns):
+        n = next_suffix.get(column, 1)
+        label = column if n == 1 else f"{column}_{n}"
+        while label in taken or (n > 1 and label in names):
             n += 1
             label = f"{column}_{n}"
         labels.append(label)
+        taken.add(label)
+        next_suffix[column] = n + 1
     return labels
 
 
@@ -115,7 +121,8 @@ def create_table_ddl(kind: str, schema: str, table: str, columns: list[Column], 
 
 
 def failure_response(error: Exception) -> dict[str, Any]:
-    logger.error("execute_statement failed: %s", error)
+    """The database's reason, for the caller. Not for the log: a statement can put row values in it (Continuum)."""
+    logger.error("execute_statement failed (%s); its caller was told the database's reason", type(error).__name__)
     return {"status": {"code": 500}, "error": str(error)}
 
 

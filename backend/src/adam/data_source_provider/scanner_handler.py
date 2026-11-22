@@ -75,14 +75,16 @@ def _location(value) -> dict:
             **{k: value[k] for k in ("tls", "tlsCertificate") if k in value}}
 
 
-def _open(location: dict, secret_arn: object, *, discover_tls: bool = False, allow_plaintext: bool = False):
+def _open(location: dict, secret_arn: object, *, discover_tls: bool = False, allow_plaintext: bool = False,
+          confirmed_fingerprint: str | None = None):
     """This engine's provider for the database at `location`, logged in as its scanner.
     `discover_tls`: the probe that decides whether a database is reached over TLS; `allow_plaintext`:
-    an administrator confirmed a login without it."""
+    an administrator confirmed a login without it; `confirmed_fingerprint`: the certificate no CA
+    signed that an administrator confirmed trusting."""
     engine = require_env("ENGINE")
     row = {"connectionId": f"scanner for {engine}", "engine": engine, **location, "discoverTls": discover_tls,
            "allowPlaintext": allow_plaintext,
-           "allowPlaintext": allow_plaintext,
+           **({"confirmedFingerprint": confirmed_fingerprint} if confirmed_fingerprint else {}),
            "dsn": engines.build_dsn(engine, *(location[f] for f in LOCATION_FIELDS)),
            "secretName": _require_scanner_secret(secret_arn)}
     try:
@@ -116,6 +118,9 @@ def _probe(args: dict) -> dict:
     allow_plaintext = args.get("allowPlaintext", False)
     if not isinstance(allow_plaintext, bool):
         raise ScanRefused("The request's allowPlaintext is not true or false.")
+    confirmed_fingerprint = args.get("confirmedFingerprint")
+    if confirmed_fingerprint is not None and not isinstance(confirmed_fingerprint, str):
+        raise ScanRefused("The request's confirmedFingerprint is not text.")
     caller = args.get("caller")
     if not (isinstance(caller, str) and caller.strip()):
         raise ScanRefused("A login check names who asks for it: it counts against their limit on tried logins.")
@@ -128,7 +133,7 @@ def _probe(args: dict) -> dict:
     try:
         # A location that records its transport (a saved version) is reached as recorded: only a new one is discovered.
         provider = _open(location, args.get("scannerSecretArn"), discover_tls="tls" not in location,
-                         allow_plaintext=allow_plaintext)
+                         allow_plaintext=allow_plaintext, confirmed_fingerprint=confirmed_fingerprint)
         try:
             return provider.probe()
         except RuntimeError as e:

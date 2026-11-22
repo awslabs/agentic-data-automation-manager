@@ -9,20 +9,27 @@
 # written here: each database reads its admin password from .env.test (git-ignored;
 # the README shows how to generate it), and so do the fixtures in
 # tests/integration/conftest.py. Without the file, compose refuses to start.
+# Each image is its maintainer's own, pinned to its multi-arch index digest: a tag can move.
 services:
   oracle:
-    image: gvenzl/oracle-free:23-slim-faststart
+    # Oracle's own image (Oracle Container Registry), pinned to the multi-arch index digest.
+    # It reads the SYS/SYSTEM/PDBADMIN password from ORACLE_PWD.
+    image: container-registry.oracle.com/database/free:23.26.3.0-lite@sha256:cf540c3fa190d7cffad08c491652ac07fc70314e510f6b87890449517d565e94
     env_file: .env.test
+    # Run on each start: creates the USERS tablespace the lite image leaves out.
+    volumes:
+      - ./backend/src/tests/integration/oracle_startup:/opt/oracle/scripts/startup:ro
     ports:
       - "127.0.0.1:51521:1521"
     healthcheck:
-      test: ["CMD", "healthcheck.sh"]
+      # Open, and the startup script has run: the image reports ready before it runs it.
+      test: ["CMD-SHELL", "/opt/oracle/checkDBStatus.sh && test -f /opt/oracle/oradata/FREE/FREEPDB1/users01.dbf"]
       interval: 10s
       timeout: 10s
       retries: 30
 
   postgres:
-    image: postgres:18-alpine
+    image: postgres:18-alpine@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71
     env_file: .env.test
     ports:
       - "127.0.0.1:55432:5432"
@@ -33,7 +40,7 @@ services:
       retries: 20
 
   mysql:
-    image: mysql:8.4
+    image: mysql:8.4@sha256:a81d043930e51745522bd5c430961cf8286f0a23f0a9a2a6e0108f7ea71b0902
     env_file: .env.test
     ports:
       - "127.0.0.1:53306:3306"
@@ -44,7 +51,7 @@ services:
       retries: 30
 
   mariadb:
-    image: mariadb:11.8
+    image: mariadb:11.8@sha256:e1d5495f445654134f226f55a41ce0da227116f6f27f283101f405c794d841fc
     env_file: .env.test
     ports:
       - "127.0.0.1:53307:3306"
@@ -55,7 +62,7 @@ services:
       retries: 30
 
   dynamodb-local:
-    image: amazon/dynamodb-local:3.3.2
+    image: amazon/dynamodb-local:3.3.2@sha256:6ada631ec7aa5fc83446855eb17233e3dad184fec47477e8140c6c569cfe0c86
     ports:
       - "127.0.0.1:58000:8000"
     command: ["-jar", "DynamoDBLocal.jar", "-inMemory"]
@@ -63,6 +70,6 @@ services:
   # Secrets Manager, SSM, STS and Lambda invoke. Glue table CRUD works too, but
   # moto has no UpdateAsset / SearchAssets, so those stay thin fakes in tests.
   moto:
-    image: motoserver/moto:5.2.5
+    image: motoserver/moto:5.2.5@sha256:59a1965d845249b04def37a0e2565f9cc6c44543cb89b68e90f28f344b3b0d1a
     ports:
       - "127.0.0.1:55000:5000"

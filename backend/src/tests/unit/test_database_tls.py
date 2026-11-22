@@ -277,7 +277,8 @@ class TestADatabaseWithItsOwnCertificate:
         asked = []
         monkeypatch.setattr(oracle_provider.ssl, "get_server_certificate",
                             lambda address, timeout: asked.append(address) or self.PEM)
-        provider, calls = self._provider(monkeypatch, {"discoverTls": True}, answers=[
+        confirmed = {"discoverTls": True, "confirmedFingerprint": self._pem_fingerprint()}
+        provider, calls = self._provider(monkeypatch, confirmed, answers=[
             "DPY-6005: cannot connect. [SSL: CERTIFICATE_VERIFY_FAILED] self-signed certificate"])
         result = provider.probe()
         assert asked == [("db.example.com", 2484)]
@@ -294,8 +295,28 @@ class TestADatabaseWithItsOwnCertificate:
 
         monkeypatch.setenv("DB_TLS_CA_FILE", str(BUNDLE))
         monkeypatch.setattr(oracle_provider.ssl, "get_server_certificate", lambda address, timeout: self.PEM)
-        provider, calls = self._provider(monkeypatch, {"discoverTls": True}, answers=[
+        confirmed = {"discoverTls": True, "confirmedFingerprint": self._pem_fingerprint()}
+        provider, calls = self._provider(monkeypatch, confirmed, answers=[
             "DPY-6005: [SSL: CERTIFICATE_VERIFY_FAILED]", "ORA-01017: invalid credential or not authorized"])
         with pytest.raises(RuntimeError, match="ORA-01017"):
             provider.probe()
         assert len(calls) == 2
+
+    @pytest.mark.parametrize("confirmed", [None, ":".join(["AB"] * 32)])
+    def test_no_login_is_sent_to_a_certificate_not_confirmed(self, monkeypatch, confirmed):
+        """Security Agent (2026-11-22): the login was retried through the certificate the database presented before
+        anyone confirmed it, handing the scanner's password to whoever presented it."""
+        from adam.data_source_provider import oracle_provider
+
+        monkeypatch.setenv("DB_TLS_CA_FILE", str(BUNDLE))
+        monkeypatch.setattr(oracle_provider.ssl, "get_server_certificate", lambda address, timeout: self.PEM)
+        row = {"discoverTls": True, **({"confirmedFingerprint": confirmed} if confirmed else {})}
+        provider, calls = self._provider(monkeypatch, row, answers=["DPY-6005: [SSL: CERTIFICATE_VERIFY_FAILED]"])
+        asked = {"ok": False, "certificateToConfirm": True, "tlsFingerprint": self._pem_fingerprint()}
+        assert provider.probe() == asked
+        assert len(calls) == 1, "only the CA-verified attempt, which TLS refused before any login"
+
+    def _pem_fingerprint(self) -> str:
+        import hashlib
+        digest = hashlib.sha256(ssl.PEM_cert_to_DER_cert(self.PEM)).hexdigest().upper()
+        return ":".join(digest[i:i + 2] for i in range(0, len(digest), 2))
